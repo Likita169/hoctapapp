@@ -369,6 +369,7 @@ async function loadData(){
 // ẩn app/đóng tab, và saveData() thường luôn ghi tức thì (kèm huỷ lượt chờ).
 let _saveSoonTimer = null, _saveSoonDirty = false;
 function saveDataSoon(){
+  markSyncDirty();
   DATA.updatedAt = Date.now();
   _saveSoonDirty = true;
   clearTimeout(_saveSoonTimer);
@@ -388,6 +389,7 @@ document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState=
 
 async function saveData(){
   clearTimeout(_saveSoonTimer); _saveSoonDirty = false; // lần ghi này đã bao gồm mọi thay đổi đang chờ
+  markSyncDirty();
   trackChanges();
   DATA.updatedAt = Date.now();
   try{ await idbSet(STORE_KEY, JSON.stringify(DATA)); }
@@ -2964,6 +2966,13 @@ function renderAccountSection(){
     statusLine.style.color = statusColor;
     statusLine.textContent = statusLabel || 'Dữ liệu tự đồng bộ mỗi khi bạn sửa thẻ';
     textBox.appendChild(statusLine);
+    const detailLine = document.createElement('div');
+    detailLine.className = 'tr-sub';
+    detailLine.style.fontSize = '11.5px';
+    const okAt = _lastSyncOkAt ? new Date(_lastSyncOkAt) : null;
+    const okTxt = okAt ? (okAt.getHours() + ':' + String(okAt.getMinutes()).padStart(2, '0') + ' ' + okAt.getDate() + '/' + (okAt.getMonth()+1)) : 'chưa lần nào';
+    detailLine.textContent = 'Máy này có ' + DATA.vocab.length + ' từ · đồng bộ thành công lần cuối: ' + okTxt + (_syncDirty ? ' · có thay đổi chưa đẩy lên' : '') + (_lastSyncError ? ' · lỗi: ' + _lastSyncError : '');
+    textBox.appendChild(detailLine);
     box.appendChild(textBox);
 
     const btnRow = document.createElement('div');
@@ -3675,6 +3684,13 @@ let _lastRemoteAt = 0;
 try{ _lastRemoteAt = Number(localStorage.getItem('sync_remote_at') || 0) || 0; }catch(e){ /* bỏ qua */ }
 function setLastRemoteAt(t){ _lastRemoteAt = t || 0; try{ localStorage.setItem('sync_remote_at', String(_lastRemoteAt)); }catch(e){ /* bỏ qua */ } }
 
+// Trạng thái đồng bộ hiển thị cho người dùng + cờ "có thay đổi chưa đẩy lên" (lưu qua các lần mở app).
+let _syncDirty = false, _changeSeq = 0, _lastSyncOkAt = 0, _lastSyncError = '';
+try{ _syncDirty = localStorage.getItem('sync_dirty') === '1'; _lastSyncOkAt = Number(localStorage.getItem('sync_ok_at') || 0) || 0; }catch(e){ /* bỏ qua */ }
+function markSyncDirty(){ _syncDirty = true; _changeSeq++; try{ localStorage.setItem('sync_dirty', '1'); }catch(e){ /* bỏ qua */ } }
+function touchSyncOk(){ _lastSyncOkAt = Date.now(); _lastSyncError = ''; try{ localStorage.setItem('sync_ok_at', String(_lastSyncOkAt)); }catch(e){ /* bỏ qua */ } }
+function clearSyncDirty(seq){ if(seq === _changeSeq){ _syncDirty = false; try{ localStorage.setItem('sync_dirty', '0'); }catch(e){ /* bỏ qua */ } } }
+
 function syncStamp(x){ return Math.max(x.updatedAt || 0, x.lastReview || 0, x.firstSeen || 0); }
 
 // Chụp lại trạng thái hiện tại làm mốc (sau khi nạp dữ liệu / sau khi gộp) để lần lưu sau biết mục nào đổi.
@@ -3828,11 +3844,14 @@ async function syncPullMerge(force){
   _lastPullAt = Date.now();
   try{
     const remote = await fetchSync();
-    if(remote && remote.data && remote.updatedAt > _lastRemoteAt){
+    if(remote && remote.data && remote.updatedAt !== _lastRemoteAt){
       const changed = await mergeRemoteIntoLocal(remote);
       syncStatus = 'synced';
+      touchSyncOk();
       renderUnlessTyping();
-      if(changed) schedulePush();
+      if(changed || _syncDirty) schedulePush();
+    } else if(remote && remote.data){
+      touchSyncOk();
     }
   }catch(e){ /* mất mạng / máy chủ lỗi — lần sau thử lại */ }
 }
@@ -3852,13 +3871,14 @@ function schedulePush(){
 async function pushSync(force, overwrite){
   if(!AUTH.token || !syncServerReady()) return;
   syncStatus = 'syncing';
+  const seq0 = _changeSeq;
   try{
     trackChanges();
     let pulledNew = false;
     for(let attempt = 0; attempt < 3; attempt++){
       if(!overwrite){
         const remote = await fetchSync();
-        if(remote && remote.data && remote.updatedAt > _lastRemoteAt){ await mergeRemoteIntoLocal(remote); pulledNew = true; }
+        if(remote && remote.data && remote.updatedAt !== _lastRemoteAt){ await mergeRemoteIntoLocal(remote); pulledNew = true; }
       }
       const res = await fetch(apiUrl('/sync'), {
         method:'POST',
@@ -3868,12 +3888,12 @@ async function pushSync(force, overwrite){
       if(res.status===401){ syncStatus='error'; await logout(true); return; }
       const body = await res.json().catch(()=>({}));
       if(body.conflict && attempt < 2) continue; // thiết bị khác vừa đẩy xen vào → kéo về gộp lại rồi đẩy lần nữa
-      if(body.ok){ syncStatus = 'synced'; setLastRemoteAt(body.updatedAt || DATA.updatedAt || 0); }
-      else syncStatus = 'error';
+      if(body.ok){ syncStatus = 'synced'; setLastRemoteAt(body.updatedAt || DATA.updatedAt || 0); touchSyncOk(); clearSyncDirty(seq0); }
+      else { syncStatus = 'error'; _lastSyncError = body.error || body.message || ('máy chủ từ chối (HTTP ' + res.status + ')'); }
       break;
     }
     if(pulledNew) renderUnlessTyping();
-  }catch(e){ syncStatus = 'error'; }
+  }catch(e){ syncStatus = 'error'; _lastSyncError = (e && e.message) ? e.message : 'không kết nối được máy chủ'; }
 }
 
 async function manualSync(){
@@ -3882,7 +3902,7 @@ async function manualSync(){
   syncStatus = 'syncing'; render();
   try{
     await pushSync(true);
-    toast(syncStatus === 'error' ? 'Đồng bộ chưa thành công — kiểm tra mạng rồi thử lại' : 'Đã đồng bộ ✓');
+    toast(syncStatus === 'error' ? 'Đồng bộ chưa thành công: ' + (_lastSyncError || 'kiểm tra mạng rồi thử lại') : 'Đã đồng bộ ✓ · máy này có ' + DATA.vocab.length + ' từ');
   }catch(e){
     toast('Lỗi đồng bộ: ' + (e.message||''));
   }
@@ -3895,13 +3915,16 @@ async function silentInitialSync(){
   if(!AUTH.token || !syncServerReady()) return;
   try{
     const remote = await fetchSync();
-    if(remote && remote.data && remote.updatedAt > _lastRemoteAt){
+    if(remote && remote.data && remote.updatedAt !== _lastRemoteAt){
       const changed = await mergeRemoteIntoLocal(remote);
       syncStatus = 'synced';
+      touchSyncOk();
       renderUnlessTyping();
-      if(changed) schedulePush();
-    } else if((DATA.updatedAt || 0) > _lastRemoteAt){
-      schedulePush(); // có thay đổi ở máy này chưa đẩy lên
+      if(changed || _syncDirty) schedulePush();
+    } else if(_syncDirty){
+      schedulePush(); // có thay đổi ở máy này chưa đẩy lên (kể cả từ lần mở trước)
+    } else if(remote && remote.data){
+      touchSyncOk();
     }
   }catch(e){ /* offline or server down — just skip, next save will retry */ }
 }
