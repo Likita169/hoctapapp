@@ -3383,8 +3383,9 @@ function renderSettings(){
   };
   main.appendChild(goalRow);
 
-  const capOpts = [0, 50, 100, 150, 200, 300];
   const curCap = vocabReviewCap();
+  const capOpts = [0, 50, 100, 150, 200, 300, 400, 500, 700, 1000];
+  if(capOpts.indexOf(curCap) < 0){ capOpts.push(curCap); capOpts.sort((a,b)=>a-b); } // giữ nguyên giá trị đang đặt dù không nằm trong danh sách
   const capRow = document.createElement('div');
   capRow.className = 'toggle-row';
   capRow.innerHTML = `
@@ -12270,7 +12271,9 @@ function renderVocabBacklog(){
   ctl.style.cssText = 'margin:0 16px 12px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;';
   ctl.innerHTML = '<span style="font-size:14px;">Mỗi ngày ôn tối đa</span>';
   const sel = document.createElement('select');
-  [30, 50, 100, 150, 200, 300].forEach(n=>{
+  const perDayOpts = [30, 50, 100, 150, 200, 300, 400, 500, 700, 1000];
+  if(perDayOpts.indexOf(backlogPerDay) < 0){ perDayOpts.push(backlogPerDay); perDayOpts.sort((a,b)=>a-b); }
+  perDayOpts.forEach(n=>{
     const o = document.createElement('option');
     o.value = String(n); o.textContent = n + ' từ'; if(n === backlogPerDay) o.selected = true;
     sel.appendChild(o);
